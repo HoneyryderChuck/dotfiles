@@ -1,0 +1,323 @@
+#!/usr/bin/env bash
+#
+# Read-only health check for a machine's dotfiles setup.
+#
+# Answers "is this box actually provisioned, or did something half-land?" --
+# the question a fresh `chezmoi init --apply` used to leave open, and the one
+# worth asking when a tool behaves oddly. Changes nothing on disk.
+#
+# Exits non-zero if any hard check fails, so it can gate a script.
+
+set -euo pipefail
+
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+
+if [ -t 1 ]; then
+  red=$'\033[31m' green=$'\033[32m' yellow=$'\033[33m' blue=$'\033[34m' bold=$'\033[1m' reset=$'\033[0m'
+else
+  red='' green='' yellow='' blue='' bold='' reset=''
+fi
+
+fails=0
+warns=0
+
+ok()   { printf '  %sok%s    %s\n' "$green" "$reset" "$1"; }
+warn() { printf '  %swarn%s  %s\n' "$yellow" "$reset" "$1"; warns=$((warns + 1)); }
+bad()  { printf '  %sFAIL%s  %s\n' "$red" "$reset" "$1"; fails=$((fails + 1)); }
+note() { printf '  %s-%s     %s\n' "$blue" "$reset" "$1"; }
+section() { printf '\n%s%s%s\n' "$bold" "$1" "$reset"; }
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# --- the tools the dotfiles themselves depend on ----------------------------
+section "Core tooling"
+for tool in brew chezmoi just git curl; do
+  if have "$tool"; then ok "$tool ($(command -v "$tool"))"; else bad "$tool not on PATH"; fi
+done
+
+# The update scripts need these; nvim's updater needs jq specifically.
+for tool in jq nvim zsh; do
+  if have "$tool"; then ok "$tool"; else warn "$tool not on PATH"; fi
+done
+
+# Only `just lint` needs shellcheck, so its absence is never a hard failure.
+if have shellcheck; then ok "shellcheck (for just lint)"; else warn "shellcheck not on PATH -- just lint will fail"; fi
+
+# --- bash 4+, which script/asdf-prune and script/gem-cleanup require --------
+section "Bash"
+bash_bin=$(command -v bash)
+bash_major=$("$bash_bin" -c 'echo "${BASH_VERSINFO[0]}"')
+if [ "$bash_major" -ge 4 ]; then
+  ok "bash $bash_major at $bash_bin"
+else
+  bad "bash $bash_major at $bash_bin -- asdf-prune and gem-cleanup need 4+ (brew install bash)"
+fi
+
+# --- chezmoi is pointed at this repo ----------------------------------------
+section "chezmoi"
+if have chezmoi; then
+  tree=$(chezmoi execute-template '{{ .chezmoi.workingTree }}' 2>/dev/null || true)
+  if [ -z "$tree" ]; then
+    bad "chezmoi cannot resolve its working tree (not initialised?)"
+  elif [ "$tree" = "$repo" ]; then
+    ok "source is this repo ($tree)"
+  else
+    note "source is $tree (this checkout is $repo)"
+  fi
+  if chezmoi status >/dev/null 2>&1; then
+    drift=$(chezmoi status | grep -cv '^ ' || true)
+    if [ "$drift" -eq 0 ]; then ok "no local drift"; else warn "$drift path(s) drifted -- run 'chezmoi diff'"; fi
+  fi
+else
+  bad "chezmoi not installed"
+fi
+
+# --- every Brewfile package present -----------------------------------------
+section "Homebrew packages"
+if have brew; then
+  # --verbose is what makes it name the unmet dependencies; without it the
+  # output is just "can't satisfy your Brewfile's dependencies". The || true
+  # matters because a failed check exits non-zero under set -o pipefail.
+  check_out=$(brew bundle check --verbose --file="$repo/brew/Brewfile" 2>&1 || true)
+  missing=$(printf '%s\n' "$check_out" | sed -n 's/^→ Formula \(.*\) needs to be.*/\1/p' | tr '\n' ' ')
+  missing=${missing% }
+  if [ -z "$missing" ]; then
+    ok "all Brewfile dependencies installed"
+  else
+    # brew says "needs to be installed or updated" -- it does not distinguish
+    # the two, and a `brew pin`ned package is deliberately held back, so this
+    # must not claim a package is missing when it is merely behind.
+    warn "missing or out of date: $missing -- 'just brew::install'"
+  fi
+else
+  bad "brew not installed -- run 'chezmoi apply' to provision it"
+fi
+
+# --- third-party taps trusted (Homebrew 7) -----------------------------------
+# The trust store is machine-local and chezmoi does not manage it, so this is
+# real per-machine state that can be missing even on a fully-applied box. An
+# untrusted tap surfaces later as an opaque "invalid syntax in tap" error.
+section "Homebrew trust"
+trusted_list=$repo/brew/trusted
+if ! have brew; then
+  note "brew not installed -- skipping trust check"
+elif [ ! -r "$trusted_list" ]; then
+  warn "no trust list at $trusted_list"
+elif ! have jq; then
+  note "jq not on PATH -- skipping trust check"
+else
+  trust_json=$(brew trust --json v1 2>/dev/null || echo '{}')
+  while read -r kind name _; do
+    [ -n "${kind:-}" ] || continue
+    case $kind in \#*) continue ;; esac
+    # The JSON keys are the plural of the kind: tap->taps, formula->formulae.
+    case $kind in
+      tap) key=taps ;;
+      formula) key=formulae ;;
+      cask) key=casks ;;
+      *) warn "unknown kind '$kind' in $trusted_list"; continue ;;
+    esac
+    if printf '%s' "$trust_json" | jq -e --arg k "$key" --arg n "$name" \
+      '(.[$k] // []) | index($n)' >/dev/null 2>&1; then
+      ok "$kind $name trusted"
+    else
+      warn "$kind $name NOT trusted -- run 'just brew::trust'"
+    fi
+  done < "$trusted_list"
+fi
+
+# --- asdf runtimes match ~/.tool-versions ------------------------------------
+section "asdf runtimes"
+if have asdf; then
+  if [ -r "$HOME/.tool-versions" ]; then
+    while read -r plugin version _; do
+      [ -n "${plugin:-}" ] || continue
+      case $plugin in \#*) continue ;; esac
+      if asdf list "$plugin" 2>/dev/null | tr -d ' *' | grep -qxF "$version"; then
+        ok "$plugin $version"
+      else
+        warn "$plugin $version pinned but not installed -- 'just install-runtimes'"
+      fi
+    done < "$HOME/.tool-versions"
+  else
+    note "no ~/.tool-versions"
+  fi
+else
+  warn "asdf not on PATH"
+fi
+
+# --- gh extensions -------------------------------------------------------------
+# run_once_after_60-gh-extensions.sh skips the install when gh isn't logged in,
+# which is the normal state on a fresh machine, and chezmoi records that as done
+# and never retries. `git::update` installs them on the next dfu once gh is logged
+# in; until then the first symptom is `gh dash` failing in a popup. Keep the list
+# in step with `install-extensions` in just/git.just.
+section "gh extensions"
+if ! have gh; then
+  note "gh not on PATH -- skipping extension check"
+elif ! gh_extensions=$(gh extension list 2>/dev/null); then
+  warn "'gh extension list' failed -- could not check extensions"
+else
+  missing=''
+  for ext in gennaro-tedesco/gh-f dlvhdr/gh-dash github/gh-stack; do
+    if grep -qwF "$ext" <<<"$gh_extensions"; then
+      ok "$ext"
+    else
+      missing="$missing $ext"
+    fi
+  done
+  if [ -n "$missing" ]; then
+    fix="'just git::install-extensions'"
+    gh auth status >/dev/null 2>&1 || fix="'gh auth login', then $fix"
+    warn "not installed:$missing -- $fix"
+  fi
+fi
+
+# --- pi ------------------------------------------------------------------------
+# pi is installed on demand by its own installer, so its absence is never a
+# failure. What is worth flagging: a pi on PATH that is not the managed install
+# (an old asdf shim or ~/.npm-global/bin/pi sits ahead of ~/bin and shadows it),
+# and a missing pi-node link, which leaves pi on whatever node asdf picks per
+# directory -- "No version is set for command node" in any repo whose pinned
+# node isn't installed.
+section "pi"
+pi_launcher=${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/bin/pi
+pi_node_link=${XDG_DATA_HOME:-$HOME/.local/share}/pi-node/current
+pi_old_wrapper=$HOME/.local/bin/pi
+if [ ! -x "$pi_launcher" ]; then
+  if [ -f "$pi_old_wrapper" ] && [ ! -L "$pi_old_wrapper" ]; then
+    warn "pi is on the old npm-prefix layout and no longer updates -- 'just pi::install'"
+  else
+    note "pi not installed -- 'just pi::install'"
+  fi
+else
+  ok "pi $("$pi_launcher" --version 2>/dev/null || echo '?') (managed install)"
+  resolved=$(command -v pi 2>/dev/null || true)
+  if [ -z "$resolved" ]; then
+    warn "pi's entrypoint is not on PATH -- rerun 'just pi::install'"
+  elif [ "$(readlink -f "$resolved")" != "$(readlink -f "$pi_launcher")" ]; then
+    warn "pi resolves to $resolved, shadowing the managed install -- 'just pi::purge-legacy'"
+  else
+    ok "pi resolves to the managed install ($resolved)"
+  fi
+  if [ -x "$pi_node_link/bin/node" ]; then
+    ok "pi runs on node $("$pi_node_link/bin/node" --version) ($(readlink "$pi_node_link" || echo "$pi_node_link"))"
+  else
+    warn "pi's node is not pinned, so asdf picks it per directory -- 'just pi::link-node'"
+  fi
+  legacy=0
+  for candidate in "$HOME"/.asdf/installs/nodejs/*/lib/node_modules/@earendil-works \
+    "$HOME"/.asdf/installs/nodejs/*/bin/pi "$HOME/.asdf/shims/pi" \
+    "$HOME/.npm-global/lib/node_modules/@earendil-works" "$HOME/.npm-global/bin/pi" \
+    "$HOME/.local/share/pi"; do
+    [ -e "$candidate" ] && legacy=$((legacy + 1))
+  done
+  # ~/.local/bin/pi is only legacy when it is not the installer's own entrypoint.
+  if [ -e "$pi_old_wrapper" ] && [ "$(readlink -f "$pi_old_wrapper")" != "$(readlink -f "$pi_launcher")" ]; then
+    legacy=$((legacy + 1))
+  fi
+  if [ "$legacy" -eq 0 ]; then
+    ok "no legacy pi installs"
+  else
+    warn "$legacy legacy pi path(s) left over -- 'just pi::purge-legacy'"
+  fi
+fi
+
+# --- herdr + Claude Code --------------------------------------------------------
+# What makes claude herdr-aware lives in three machine-local places chezmoi can't
+# own: herdr's integration hook (installed by hand, it edits settings.json), the
+# herdr skill (generated per herdr version) and our two hooks' entries in the
+# create_-only ~/.claude/settings.json.
+section "herdr / Claude"
+if ! have herdr; then
+  note "herdr not installed"
+else
+  ok "herdr $(herdr --version 2>/dev/null | awk '{print $2}')"
+  integration=$(herdr integration status 2>/dev/null | sed -n 's/^claude: \([^(]*\).*/\1/p' | sed 's/ *$//')
+  case $integration in
+    current*) ok "herdr claude integration ($integration)" ;;
+    'not installed' | '') warn "herdr claude integration not installed -- run 'herdr integration install claude' by hand" ;;
+    *) warn "herdr claude integration is $integration -- rerun 'herdr integration install claude' by hand" ;;
+  esac
+  herdr_skill=$HOME/.claude/skills/herdr/SKILL.md
+  if [ ! -f "$herdr_skill" ]; then
+    warn "herdr Claude skill missing -- 'just herdr::skill'"
+  elif [ "$(cat "$herdr_skill")" != "$(herdr --skill 2>/dev/null)" ]; then
+    warn "herdr Claude skill is stale for this herdr -- 'just herdr::skill'"
+  else
+    ok "herdr Claude skill current"
+  fi
+  claude_settings=$HOME/.claude/settings.json
+  for hook in herdr-context.sh herdr-status.sh; do
+    if [ -f "$claude_settings" ] && grep -q "hooks/$hook" "$claude_settings"; then
+      ok "claude hook $hook wired up"
+    else
+      warn "claude hook $hook not in $claude_settings -- 'just claude::herdr-hooks'"
+    fi
+  done
+fi
+
+# --- SSH via 1Password ----------------------------------------------------------
+# ~/.ssh is chezmoi-managed on personal machines only; a managed config on a work
+# or gcw box means .chezmoiignore did not catch it (flag missing at apply time).
+section "SSH / 1Password"
+ssh_excluded=0
+{ [ -f "$HOME/.work_machine" ] || [ -d /etc/workstation-startup.d ]; } && ssh_excluded=1
+if [ "$ssh_excluded" -eq 1 ]; then
+  if grep -qF 'Managed by chezmoi from ianchesal/dotfiles' "$HOME/.ssh/config" 2>/dev/null; then
+    warn "SSH config (~/.ssh/config) is chezmoi-managed on a work/gcw box -- restore the machine's own config"
+  else
+    ok "SSH at ~/.ssh left to this machine (work/gcw)"
+  fi
+else
+  if [ -S "$HOME/.1password/agent.sock" ]; then
+    ok "1Password agent socket at ~/.1password/agent.sock"
+  else
+    note "no 1Password agent socket -- ssh falls back to SSH_AUTH_SOCK"
+  fi
+  if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
+    # Not usually on PATH: dot_zshenv trims the Windows PATH, so also look where
+    # winget installs it -- the same places zshrc.d/1password.zsh searches.
+    relay=$(command -v npiperelay.exe 2>/dev/null || true)
+    if [ -z "$relay" ]; then
+      for c in /mnt/c/Users/*/AppData/Local/Microsoft/WinGet/Links/npiperelay.exe \
+        /mnt/c/Users/*/AppData/Local/Microsoft/WinGet/Packages/albertony.npiperelay_*/npiperelay.exe; do
+        [ -x "$c" ] && { relay=$c; break; }
+      done
+    fi
+    if [ -n "$relay" ]; then ok "npiperelay.exe ($relay)"; else warn "npiperelay.exe not found -- 'winget install albertony.npiperelay'"; fi
+    if have socat; then ok "socat"; else warn "socat not on PATH -- 'just brew::install'"; fi
+  fi
+  if have op; then ok "op $(op --version 2>/dev/null || echo '?')"; else note "op not installed -- just ssh::sync will skip"; fi
+fi
+
+# --- login shell --------------------------------------------------------------
+section "Login shell"
+login_shell=$(getent passwd "$USER" 2>/dev/null | cut -d: -f7 || true)
+if [ -z "$login_shell" ]; then
+  login_shell=$(dscl . -read "/Users/$USER" UserShell 2>/dev/null | awk '{print $2}' || true)
+fi
+case $login_shell in
+  *zsh) ok "login shell is $login_shell" ;;
+  "")   note "could not determine login shell" ;;
+  *)    warn "login shell is $login_shell -- run 'just shell::set-default'" ;;
+esac
+
+# --- machine identity ---------------------------------------------------------
+section "Machine"
+if [ -f "$HOME/.work_machine" ]; then
+  note "work machine (~/.work_machine exists) -- gem::cleanup is skipped here"
+else
+  note "personal machine (no ~/.work_machine)"
+fi
+
+section "Summary"
+if [ "$fails" -gt 0 ]; then
+  printf '  %s%d failure(s)%s, %d warning(s)\n' "$red" "$fails" "$reset" "$warns"
+  exit 1
+fi
+if [ "$warns" -gt 0 ]; then
+  printf '  %sno failures%s, %d warning(s)\n' "$green" "$reset" "$warns"
+  exit 0
+fi
+printf '  %severything checks out%s\n' "$green" "$reset"

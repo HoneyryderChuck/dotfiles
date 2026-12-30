@@ -1,0 +1,37 @@
+# Default (personal) gh-dash config. Work machines layer config-work.yml over
+# this one -- see gh-dash.sh, which picks the config based on ~/.work_machine.
+
+# Smart filtering injects "repo:<current repo>" into every section that has no
+# explicit repo: filter, which scopes the whole dashboard to whatever clone you
+# happened to launch from. Sections here are deliberately cross-repo, so it's
+# off. Toggle it back on for the current session with `S` inside the dashboard.
+smartFilteringAtLaunch: false
+
+repoPaths:
+  :owner/:repo: ~/src/:owner/:repo
+  persona-id/*: ~/src/persona/*
+  HoneyryderChuck/dotfiles: ~/src/dotfiles
+
+prSections:
+  - title: My Pull Requests
+    filters: is:open author:@me
+    layout:
+      author:
+        hidden: true
+  - title: My Drafts
+    filters: is:open author:@me draft:true
+    layout:
+      author:
+        hidden: true
+  - title: Needs My Review
+    filters: is:open review-requested:@me draft:false review:required
+  - title: Involved
+    filters: is:open involves:@me -author:@me
+  - title: Dependabot
+    # Repeated org:/user: qualifiers OR together (unlike author:/assignee:).
+    # HoneyryderChuck is a user account, so it needs user:, not org:.
+    filters: >-
+      is:open
+      author:app/dependabot
+      org:persona-id
+      user:HoneyryderChuck

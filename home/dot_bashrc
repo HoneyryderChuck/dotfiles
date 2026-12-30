@@ -1,0 +1,2 @@
+# ~/.bashrc: loads the standalone bash config in ~/.config/bash.
+[ -f "$HOME/.config/bash/bashrc.sh" ] && . "$HOME/.config/bash/bashrc.sh"

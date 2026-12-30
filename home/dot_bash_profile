@@ -1,0 +1,3 @@
+# ~/.bash_profile: login shells read ~/.profile (PATH setup etc.), then ~/.bashrc.
+[ -f "$HOME/.profile" ] && . "$HOME/.profile"
+[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"

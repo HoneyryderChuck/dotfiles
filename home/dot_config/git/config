@@ -1,0 +1,4 @@
+# Git reads ~/.config/git/config automatically (installed by bootstrap/bash-only.sh).
+[alias]
+	co = checkout
+	pushf = push --force-with-lease

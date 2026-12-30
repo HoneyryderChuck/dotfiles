@@ -1,0 +1,185 @@
+# herdr -- https://herdr.dev
+#
+# Set up to feel like ../tmux/tmux.conf: same prefix, same popups, same
+# Ctrl-h/j/k/l across nvim splits and panes. tmux maps onto herdr as
+# session -> workspace, window -> tab, pane -> pane.
+#
+# This file is chezmoi-managed. herdr's own settings screen writes back to it,
+# so a change made there is overwritten by the next `chezmoi apply` -- edit
+# home/dot_config/herdr/config.toml in the repo instead, then apply and
+# `herdr server reload-config`. `herdr config check` validates it.
+# Full default config: `herdr --default-config`.
+
+onboarding = false
+
+[update]
+# Homebrew owns the install; `herdr update` would fight it.
+version_check = false
+
+[theme]
+# Same palette as ../tmux/theme.conf.
+name = "tokyo-night"
+
+[theme.custom]
+# The sidebar/pane divider. herdr has no token of its own for it; it is drawn
+# in surface_dim (found by giving every token a unique colour in a scratch
+# session), and tokyo-night's is too faint to see. This is the prompt's branch
+# green (pistachio-green in ../ohmyposh/ohmyposh.json); its terminal-magenta,
+# #be95ff, is the light-purple alternative.
+surface_dim = "#42be65"
+
+[ui]
+# tmux's prefix+c opens a window straight away; herdr asks for a name by default.
+prompt_new_tab_name = false
+tab_bar_right = [
+  { type = "zoom" },
+  # battery.sh writes tmux #[...] style codes; strip them, herdr shows text only.
+  { type = "command", command = "~/.config/tmux/battery.sh | sed 's/#\\[[^]]*\\]//g'", interval_seconds = 30, timeout_seconds = 5 },
+  { type = "datetime", format = "%Y-%m-%d %H:%M" },
+  { type = "hostname" },
+]
+tab_bar_right_separator = " · "
+
+[ui.sound]
+# No chime when a background agent finishes or wants input. The agents wait;
+# the sidebar's state icons say who is done or blocked.
+enabled = false
+
+[keys]
+prefix = "ctrl+b"
+
+# Shift-Left/Right walk windows (tabs) with no prefix, as in tmux.
+previous_tab = ["prefix+p", "shift+left"]
+next_tab = ["prefix+n", "shift+right"]
+
+# tmux's choose-tree lives on prefix+s; herdr's Go To picker is the equivalent.
+goto = "prefix+s"
+settings = "prefix+comma"
+
+# prefix+d detaches, as in tmux. close_workspace stays on prefix+shift+d.
+detach = "prefix+d"
+
+# tmux split keys alongside herdr's own. split_vertical is side by side.
+split_vertical = ["prefix+v", "prefix+|", "prefix+backslash"]
+split_horizontal = ["prefix+minus", "prefix+_"]
+
+# Copy mode on prefix+[, as in tmux. That is herdr's default too, but
+# `herdr --default-config` doesn't list copy_mode, and another action bound to
+# the same key silently disables it (only `herdr config check` on a config
+# naming both says so). Pinned here so a future binding collides visibly.
+# Brackets must be literal -- herdr rejects bracketleft/leftbracket.
+copy_mode = "prefix+["
+
+# Walk the agents list in the sidebar: focus the next/previous agent pane, in
+# the order the panel shows them. Unbound by default. Braces, not brackets:
+# prefix+[ is copy mode.
+next_agent = "prefix+}"
+previous_agent = "prefix+{"
+
+# herdr's own worktree removal: confirms, takes the checkout and the workspace,
+# keeps the branch. prefix+shift+a below is the workmux-style one that also
+# deletes the branch.
+remove_worktree = "prefix+shift+k"
+
+# prefix+o is "open worktree" below. herdr's default there is
+# open_notification_target (jump to the pane that last raised a notification),
+# which isn't used here. Unbound by name rather than left to be shadowed: when
+# a config names both, herdr keeps the built-in and drops the command.
+open_notification_target = ""
+
+# prefix+h is the gh-dash popup below; Ctrl-h covers moving left.
+focus_pane_left = "ctrl+alt+h"
+
+# Ctrl-h/j/k/l: move between nvim splits and herdr panes as one grid -- the
+# vim-tmux-navigator behaviour. nav.sh passes the key to nvim when nvim is in
+# the focused pane; nvim hands focus back out at its edge (see
+# nvim/lua/plugins/vim-tmux-navigator.lua).
+[[keys.command]]
+key = "ctrl+h"
+type = "shell"
+command = "~/.config/herdr/nav.sh left"
+description = "navigate left (nvim/herdr)"
+
+[[keys.command]]
+key = "ctrl+j"
+type = "shell"
+command = "~/.config/herdr/nav.sh down"
+description = "navigate down (nvim/herdr)"
+
+[[keys.command]]
+key = "ctrl+k"
+type = "shell"
+command = "~/.config/herdr/nav.sh up"
+description = "navigate up (nvim/herdr)"
+
+[[keys.command]]
+key = "ctrl+l"
+type = "shell"
+command = "~/.config/herdr/nav.sh right"
+description = "navigate right (nvim/herdr)"
+
+[[keys.command]]
+key = "prefix+g"
+type = "popup"
+command = "lazygit"
+description = "lazygit"
+width = "90%"
+height = "90%"
+
+# tmux's prefix+w "open repo": fzf a checkout under ~/src into its own
+# workspace, or focus the one already open on it.
+[[keys.command]]
+key = "prefix+f"
+type = "popup"
+command = "~/.config/herdr/open-repo.sh"
+description = "open repo"
+width = "80%"
+height = "40%"
+
+# tmux's prefix+w "add": worktree in <repo>__worktrees/, new workspace, claude.
+[[keys.command]]
+key = "prefix+a"
+type = "popup"
+command = "~/.config/herdr/add-worktree.sh"
+description = "add worktree + claude"
+width = "80%"
+height = "20%"
+
+# tmux's prefix+w "open" (workmux open): fzf the repo's worktrees, focus the
+# one picked, or open it as a workspace and start claude in it.
+[[keys.command]]
+key = "prefix+o"
+type = "popup"
+command = "~/.config/herdr/open-worktree.sh"
+description = "open worktree"
+width = "80%"
+height = "40%"
+
+# tmux's prefix+w "remove" (workmux remove): the focused worktree, its branch
+# and its workspace, asking before each destructive step.
+[[keys.command]]
+key = "prefix+shift+a"
+type = "popup"
+command = "~/.config/herdr/remove-worktree.sh"
+description = "remove worktree + branch"
+width = "80%"
+height = "40%"
+
+# Enable/disable saved SSH machines by label: `herdr machine enable|disable`
+# wants the profile id. Enter toggles, Tab marks several, Esc closes.
+[[keys.command]]
+key = "prefix+m"
+type = "popup"
+command = "~/.config/herdr/machines.sh"
+description = "enable/disable machines"
+width = "80%"
+height = "40%"
+
+# Wrapper picks the work or personal config from ~/.work_machine.
+[[keys.command]]
+key = "prefix+h"
+type = "popup"
+command = "~/.config/gh-dash/gh-dash.sh"
+description = "gh dash"
+width = "90%"
+height = "90%"
