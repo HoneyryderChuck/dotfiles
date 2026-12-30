@@ -15,7 +15,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TOOL_VERSIONS="${SCRIPT_DIR}/tool-versions"
+TOOL_VERSIONS="${TOOL_VERSIONS:-$HOME/.tool-versions}"
 
 [ -f "${TOOL_VERSIONS}" ] || {
   printf '\033[1;31mERROR:\033[0m %s\n' "tool-versions not found at ${TOOL_VERSIONS}" >&2

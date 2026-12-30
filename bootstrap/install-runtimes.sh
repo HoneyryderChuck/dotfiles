@@ -56,6 +56,18 @@ for plugin in ruby nodejs golang; do
   asdf plugin add "$plugin" || true
 done
 
+# Homebrew's libyaml is not on the loader's search path, so a Ruby built against it
+# builds psych.so fine and then fails at `make install` with "libyaml-0.so.2: cannot
+# open shared object file". Point the build at it and bake the rpath into the binaries.
+libyaml="$(brew --prefix libyaml 2>/dev/null || true)"
+if [[ -n "$libyaml" && -d "$libyaml/lib" ]]; then
+  log "Building Ruby against Homebrew libyaml ($libyaml)"
+  export RUBY_CONFIGURE_OPTS="${RUBY_CONFIGURE_OPTS:+$RUBY_CONFIGURE_OPTS }--with-libyaml-dir=$libyaml"
+  export LDFLAGS="-Wl,-rpath,$libyaml/lib${LDFLAGS:+ $LDFLAGS}"
+else
+  warn "Homebrew libyaml not found; run 'brew install libyaml' if the Ruby build fails on psych"
+fi
+
 log "asdf runtimes (from ~/.tool-versions)"
 cd "$HOME"
 for plugin in ruby nodejs golang; do

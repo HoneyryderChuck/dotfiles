@@ -16,6 +16,13 @@ install:
     asdf plugin add ruby || true
     asdf plugin add nodejs || true
     asdf plugin add golang || true
+    # Homebrew's libyaml is off the loader's path: without its rpath baked in, psych.so
+    # fails at `make install` with "libyaml-0.so.2: cannot open shared object file".
+    libyaml="$(brew --prefix libyaml 2>/dev/null || true)"; \
+    if [ -n "$libyaml" ] && [ -d "$libyaml/lib" ]; then \
+      export RUBY_CONFIGURE_OPTS="${RUBY_CONFIGURE_OPTS:+$RUBY_CONFIGURE_OPTS }--with-libyaml-dir=$libyaml"; \
+      export LDFLAGS="-Wl,-rpath,$libyaml/lib${LDFLAGS:+ $LDFLAGS}"; \
+    fi; \
     asdf install ruby
     asdf install nodejs
     asdf install golang
