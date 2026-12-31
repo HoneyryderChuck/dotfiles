@@ -11,6 +11,9 @@ tap "raine/workmux"
 tap "mutagen-io/mutagen" if OS.mac?
 
 brew "asdf"
+# Used by `p workstation ssh` on the laptop for fast reconnects; macOS only, since the
+# workstation is the far end of that tunnel.
+brew "autossh" if OS.mac?
 brew "awscli"
 brew "bash"
 brew "bat"
